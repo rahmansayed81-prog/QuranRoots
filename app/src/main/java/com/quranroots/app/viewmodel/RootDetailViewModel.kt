@@ -70,8 +70,12 @@ data class RootDetailState(
     val relatedHadithHits: HadithHits = HadithHits.EMPTY,
     val hadithPage: List<com.quranroots.app.data.db.entities.Hadith> = emptyList(),
     val hadithLimit: Int = 20,
-    val hadithLoading: Boolean = false
+    val hadithLoading: Boolean = false,
+    /** خ-99: the root's تصريفات in the hadith, and the one in focus (temporary). */
+    val hadithForms: List<com.quranroots.app.data.db.entities.HadithForm> = emptyList(),
+    val hadithFocus: Long? = null
 ) {
+    val hadithFocusForm get() = hadithFocus?.let { id -> hadithForms.firstOrNull { it.id == id } }
     val hadithWords: Map<Long, Set<Int>> get() = hadithHits.words
     /** Distinct hadith (units) this root occurs in. */
     val hadithUnitCount: Int get() = hadithHits.words.keys.map { hadithHits.unitByHid[it] ?: it }.toSet().size
@@ -82,8 +86,12 @@ data class RootDetailState(
      *  most matching words. */
     val hadithGroupsInView: List<HadithGroup>
         get() {
+            val focus = hadithFocusForm
+            // A unit stays in view when any of its narrations has the focused تصريف.
+            val focusUnits = focus?.hids?.map { hadithHits.unitByHid[it] ?: it }?.toSet()
             val hids = hadithHits.words.keys
                 .filter { relatedFilterRootId == null || it in relatedHadithHits.words }
+                .filter { focusUnits == null || (hadithHits.unitByHid[it] ?: it) in focusUnits }
             return groupHadithByUnit(hids, hadithHits.unitByHid, hadithHits.repHids) { hid ->
                 hadithHits.words[hid].orEmpty().size + relatedHadithHits.words[hid].orEmpty().size
             }.sortedBy { it.primary }
@@ -148,6 +156,7 @@ class RootDetailViewModel(
             val opposites = repo.oppositeRoots(rootId)
             val permutations = withContext(Dispatchers.IO) { repo.permutations(root) }
             val hadithHits = withContext(Dispatchers.IO) { repo.hadithHitsForRoot(rootId) }
+            val hadithForms = withContext(Dispatchers.IO) { repo.hadithFormsForRoot(rootId) }
             val itemId = workspace.itemIdForRoot(rootId)
             val hiddenAyahs = if (itemId != null) workspace.hiddenAyahs(itemId) else emptySet()
             _state.value = RootDetailState(
@@ -160,6 +169,7 @@ class RootDetailViewModel(
                 opposites = opposites,
                 permutations = permutations,
                 hadithHits = hadithHits,
+                hadithForms = hadithForms,
                 workspaceItemId = itemId,
                 hiddenAyahs = hiddenAyahs,
                 loading = false
@@ -211,6 +221,16 @@ class RootDetailViewModel(
     fun toggleFocus(lemma: String?) {
         val s = _state.value
         _state.value = s.copy(focusLemma = if (lemma == null || s.focusLemma == lemma) null else lemma)
+    }
+
+    /** خ-99: focus the hadith list on one تصريف (tap again or pass null to clear). */
+    fun toggleHadithFocus(formId: Long?) {
+        val s = _state.value
+        _state.value = s.copy(
+            hadithFocus = if (formId == null || s.hadithFocus == formId) null else formId,
+            hadithLimit = 20
+        )
+        if (_state.value.showHadith) refreshHadithPage()
     }
 
     /** Hide or show a specific set of ayahs (used by the hidden-ayahs groups). */

@@ -77,6 +77,9 @@ class QuranRepository(private val source: QuranDataSource) {
 
     suspend fun hadiths(hids: List<Long>) = source.hadiths(hids)
 
+    /** خ-99: the root's تصريفات in the hadith. */
+    suspend fun hadithFormsForRoot(rootId: Long) = source.hadithFormsForRoot(rootId)
+
     // --- خ-40: التصريف والميزان ---
     suspend fun lemmaMorphForRoot(rootId: Long) = source.lemmaMorphForRoot(rootId)
 

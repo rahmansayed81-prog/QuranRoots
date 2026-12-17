@@ -175,7 +175,11 @@ fun RootDetailScreen(
 
             // Forms (تصريفات) — chips with occurrence counts, sorted desc.
             // Tapping a chip toggles hide-all-ayahs for that lemma.
-            if (state.forms.isNotEmpty()) {
+            // خ-99: with «الأحاديث» on, the row shows the root's تصريفات in the hadith.
+            if (state.showHadith && state.hadithForms.isNotEmpty()) {
+                item { Text("تصريفات الأحاديث", style = MaterialTheme.typography.titleMedium) }
+                item { HadithFormsRow(state, vm, ctx, onWaznClick) }
+            } else if (state.forms.isNotEmpty()) {
                 item { Text(stringResource(R.string.forms), style = MaterialTheme.typography.titleMedium) }
                 item { FormsRow(state, vm, ctx, canEdit, onWaznClick) }
             }
@@ -233,6 +237,9 @@ fun RootDetailScreen(
                         style = MaterialTheme.typography.labelMedium,
                         color = MaterialTheme.colorScheme.onSurfaceVariant
                     )
+                }
+                state.hadithFocusForm?.let { f ->
+                    item { FocusBanner(f.lemma, groups.size, "حديث") { vm.toggleHadithFocus(null) } }
                 }
                 items(shown, key = { "u${it.unitId}" }) { g ->
                     val primary = byHid[g.primary] ?: return@items
@@ -618,6 +625,68 @@ private fun FormsRow(
     }
 }
 
+/** خ-99: the root's تصريفات in the hadith — count of words, ميزان, focus. */
+@Composable
+private fun HadithFormsRow(
+    state: RootDetailState,
+    vm: RootDetailViewModel,
+    ctx: Context,
+    onWaznClick: (Long) -> Unit
+) {
+    LazyRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+        items(state.hadithForms, key = { it.id }) { form ->
+            val focused = state.hadithFocus == form.id
+            FilterChip(
+                selected = focused,
+                onClick = { vm.toggleHadithFocus(form.id) },
+                label = {
+                    Column(Modifier.padding(vertical = 2.dp)) {
+                        Row(verticalAlignment = Alignment.CenterVertically) {
+                            Text(form.lemma, fontFamily = com.quranroots.app.ui.theme.QuranFont)
+                            Text(
+                                "  ${form.words}",
+                                style = MaterialTheme.typography.labelSmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant
+                            )
+                        }
+                        form.wazn?.let { w ->
+                            Text(
+                                w.text,
+                                fontFamily = com.quranroots.app.ui.theme.QuranFont,
+                                style = MaterialTheme.typography.labelLarge,
+                                color = MaterialTheme.colorScheme.primary,
+                                modifier = Modifier.clip(RoundedCornerShape(4.dp))
+                                    .clickable { onWaznClick(w.id) }
+                            )
+                        }
+                        form.label?.let {
+                            Text(it, style = MaterialTheme.typography.labelSmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant)
+                        }
+                    }
+                },
+                trailingIcon = {
+                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                        Icon(
+                            Icons.Outlined.CenterFocusStrong,
+                            contentDescription = "تركيز على هذا التصريف",
+                            tint = if (focused) MaterialTheme.colorScheme.tertiary
+                                   else MaterialTheme.colorScheme.onSurfaceVariant,
+                            modifier = Modifier.size(18.dp)
+                        )
+                        Icon(
+                            Icons.Outlined.Search,
+                            contentDescription = stringResource(R.string.search_meaning),
+                            modifier = Modifier.size(18.dp).clip(RoundedCornerShape(4.dp))
+                                .clickable { WebSearch.openLisanArab(ctx, form.lemma) }
+                        )
+                    }
+                }
+            )
+        }
+    }
+}
+
 @Composable
 private fun VisibleAyahCard(
     occ: AyahOccurrence,
@@ -669,7 +738,7 @@ private fun VisibleAyahCard(
 
 /** Shown while focus mode is on, so the user always sees how to leave it. */
 @Composable
-private fun FocusBanner(lemma: String, count: Int, onClear: () -> Unit) {
+private fun FocusBanner(lemma: String, count: Int, unit: String = "آية", onClear: () -> Unit) {
     Row(
         verticalAlignment = Alignment.CenterVertically,
         modifier = Modifier
@@ -680,7 +749,7 @@ private fun FocusBanner(lemma: String, count: Int, onClear: () -> Unit) {
     ) {
         Icon(Icons.Outlined.CenterFocusStrong, contentDescription = null)
         Text(
-            "تركيز على «$lemma» ($count آية)",
+            "تركيز على «$lemma» ($count $unit)",
             fontFamily = com.quranroots.app.ui.theme.QuranFont,
             modifier = Modifier.weight(1f).padding(start = 8.dp)
         )

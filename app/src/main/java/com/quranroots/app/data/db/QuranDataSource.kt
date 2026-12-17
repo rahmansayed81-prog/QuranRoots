@@ -7,6 +7,7 @@ import android.database.sqlite.SQLiteException
 import com.quranroots.app.data.db.entities.AyahEntity
 import com.quranroots.app.data.db.entities.ExternalRootInfo
 import com.quranroots.app.data.db.entities.Hadith
+import com.quranroots.app.data.db.entities.HadithForm
 import com.quranroots.app.data.db.entities.HadithHits
 import com.quranroots.app.data.db.entities.HadithWaznRoot
 import com.quranroots.app.data.db.entities.LemmaMorph
@@ -233,6 +234,36 @@ class QuranDataSource(context: Context) {
         val parts = label.split(" — ")
         return if (parts.first().startsWith("فعل")) "فعل — " + parts.last()
         else parts.filterNot { it.startsWith("جمع") || it == "مثنى" || it == "مؤنث" }.joinToString(" — ")
+    }
+
+    /** خ-99: the root's تصريفات in the hadith, most frequent first. */
+    fun hadithFormsForRoot(rootId: Long): List<HadithForm> = safeQuery(emptyList()) { d ->
+        runCatching {
+            d.rawQuery(
+                "SELECT l.id, l.text, w.hid, z.id, z.text, ml.text FROM hadith_root_words w " +
+                    "JOIN hadith_lemma l ON l.id = w.lemma_id " +
+                    "LEFT JOIN wazn z ON z.id = l.wazn_id " +
+                    "LEFT JOIN morph_label ml ON ml.id = l.label_id " +
+                    "WHERE w.root_id = ?",
+                arrayOf(rootId.toString())
+            ).use { c ->
+                val words = HashMap<Long, Int>()
+                val hids = HashMap<Long, MutableSet<Long>>()
+                val meta = HashMap<Long, Triple<String, WaznEntry?, String?>>()
+                while (c.moveToNext()) {
+                    val id = c.getLong(0)
+                    words[id] = (words[id] ?: 0) + 1
+                    hids.getOrPut(id) { HashSet() } += c.getLong(2)
+                    if (id !in meta) meta[id] = Triple(
+                        c.getString(1),
+                        if (c.isNull(3)) null else WaznEntry(c.getLong(3), c.getString(4), true),
+                        if (c.isNull(5)) null else lemmaLabel(c.getString(5))
+                    )
+                }
+                meta.map { (id, m) -> HadithForm(id, m.first, words[id] ?: 0, hids[id].orEmpty(), m.second, m.third) }
+                    .sortedByDescending { it.words }
+            }
+        }.getOrDefault(emptyList())
     }
 
     /** Each lemma of a root with its most frequent lemma ميزان and label. */
@@ -635,6 +666,6 @@ class QuranDataSource(context: Context) {
     companion object {
         private const val DB_NAME = "quran-roots.db"
         /** Bump when the asset DB schema changes so clients re-copy from assets. */
-        const val DB_VERSION = 19
+        const val DB_VERSION = 20
     }
 }

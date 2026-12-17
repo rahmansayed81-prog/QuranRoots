@@ -137,6 +137,16 @@ data class HadithHits(
     companion object { val EMPTY = HadithHits(emptyMap(), emptyMap(), emptySet()) }
 }
 
+/** خ-99: one تصريف (lemma) of a root in the hadith, with the texts it occurs in. */
+data class HadithForm(
+    val id: Long,
+    val lemma: String,
+    val words: Int,
+    val hids: Set<Long>,
+    val wazn: WaznEntry?,
+    val label: String?
+)
+
 /** One تقليب (permutation) of a root's letters. */
 data class Permutation(
     val letters: String,

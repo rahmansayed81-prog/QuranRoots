@@ -14,8 +14,8 @@ android {
         applicationId = "com.quranroots.app"
         minSdk = 26
         targetSdk = 37
-        versionCode = 24
-        versionName = "1.24"
+        versionCode = 25
+        versionName = "1.25"
 
         vectorDrawables { useSupportLibrary = true }
     }

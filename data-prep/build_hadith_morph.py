@@ -308,18 +308,100 @@ def weigh_camel(a, root_letters: str, token: str | None = None):
     return label, wazn, lemma_wazn, status
 
 
+_LEX_JUNK = re.compile("[^\u0621-\u0652\u0670\u0671]")
+
+
+def lemma_key(lem: str) -> str:
+    """Compare a CAMeL lemma with a Quran lemma across spelling conventions:
+    dagger alif = ا, the fatha before ا is implied, and a word-initial hamzat al-wasl
+    (ٱ, or a bare ا) loses its vowel (ٱِكْتَتَب = ٱكْتَتَب). A word-initial hamzat
+    al-qat' keeps its seat and vowel (إِعْلام ≠ أَعْلَام)."""
+    from build_hadith import light_key
+    head = ""
+    if lem[:1] in "أإ":
+        head, lem = lem[0] + re.sub("[^ًٌٍَُِ].*", "", lem[1:2]), lem[1:]
+        lem = re.sub("^[ًٌٍَُِ]+", "", lem)
+    elif lem[:1] in "ٱا":
+        lem = "ا" + re.sub("^[ًٌٍَُِ]+", "", lem[1:])
+    k = light_key(lem)
+    k = re.sub("َ(?=ا)", "", k)
+    return head + k
+
+
+def hadith_lemma(w, rid, key, qlem, qlem_by_key, camel):
+    """خ-99: the تصريف (lemma) of one hadith word, in the Quran's convention when possible.
+    1. the same word form in the Quran (same root) → its Quran lemma;
+    2. CAMeL's lemma (lex) → the Quran lemma written the same (harakat included,
+       so جِدّ ≠ جَدّ), else CAMeL's lex itself."""
+    from build_hadith import light_key
+    if key in qlem:
+        return qlem[key]
+    a = camel.get(f"{w}|{rid}")
+    lex = _LEX_JUNK.sub("", (a or {}).get("lex") or "")
+    if not lex:
+        return None
+    return qlem_by_key.get((lemma_key(lex), rid), lex)
+
+
+def build_hadith_lemmas(cur, lemma_of, rows):
+    """hadith_lemma (id, text, wazn_id, label_id) + hadith_root_words.lemma_id."""
+    morph = {(hid, wn): (lab, lwz) for hid, wn, lab, _wz, lwz, _src in rows}
+    # One spelling per (root, lemma_key): the Quran's when it has one, else the most frequent.
+    quran_lemmas = {l for (l,) in cur.execute("SELECT DISTINCT lemma FROM words WHERE lemma IS NOT NULL")}
+    spell: dict = defaultdict(Counter)
+    for (rid, _h, _w), lem in lemma_of.items():
+        if lem:
+            spell[(rid, lemma_key(lem))][lem] += 1
+    canon = {k: max(c, key=lambda l: (l in quran_lemmas, c[l])) for k, c in spell.items()}
+    lemma_of = {k: (canon[(k[0], lemma_key(l))] if l else None) for k, l in lemma_of.items()}
+    info: dict = defaultdict(lambda: (Counter(), Counter()))
+    for (rid, hid, wn), lem in lemma_of.items():
+        if lem:
+            lab, lwz = morph.get((hid, wn), (None, None))
+            if lwz:
+                info[lem][0][lwz] += 1
+            if lab:
+                info[lem][1][lab] += 1
+    ids = {lem: i for i, lem in enumerate(sorted({l for l in lemma_of.values() if l}), 1)}
+    cur.executescript("""
+        DROP TABLE IF EXISTS hadith_lemma;
+        CREATE TABLE hadith_lemma (
+            id INTEGER PRIMARY KEY,
+            text TEXT NOT NULL,          -- the تصريف, in the Quran's spelling when it occurs there
+            wazn_id INTEGER,             -- its most frequent lemma ميزان
+            label_id INTEGER             -- its most frequent morph label
+        );
+    """)
+    cur.executemany("INSERT INTO hadith_lemma VALUES (?,?,?,?)", [
+        (i, lem, (info[lem][0].most_common(1) or [(None,)])[0][0], (info[lem][1].most_common(1) or [(None,)])[0][0])
+        for lem, i in ids.items()])
+    cols = {r[1] for r in cur.execute("PRAGMA table_info(hadith_root_words)")}
+    if "lemma_id" not in cols:
+        cur.execute("ALTER TABLE hadith_root_words ADD COLUMN lemma_id INTEGER")
+    cur.executemany("UPDATE hadith_root_words SET lemma_id = ? WHERE root_id = ? AND hid = ? AND word_no = ?",
+                    [(ids[lem], rid, hid, wn) for (rid, hid, wn), lem in lemma_of.items() if lem])
+
+
 def build_hadith_morph(cur) -> Counter:
     """Fill hadith_word_morph for every hadith word linked to a root."""
     from build_hadith import light_key
     from build_wazn import plain
     # Quran: (light form, root) → most frequent (label, wazn, lemma wazn)
     qidx: dict = defaultdict(Counter)
-    for text, rid, lab, wz, lwz in cur.execute(
-            "SELECT w.text, w.root_id, m.label_id, m.wazn_id, m.lemma_wazn_id FROM words w "
+    qlem_idx: dict = defaultdict(Counter)        # خ-99: (light form, root) → Quran lemma
+    qlem_by_key: dict = {}                       # (light lemma, root) → Quran lemma
+    for text, rid, lab, wz, lwz, lem in cur.execute(
+            "SELECT w.text, w.root_id, m.label_id, m.wazn_id, m.lemma_wazn_id, w.lemma FROM words w "
             "JOIN word_morph m USING (surah_no, ayah_no, word_no) "
-            "WHERE w.root_id IS NOT NULL AND m.wazn_id IS NOT NULL"):
-        qidx[(light_key(text.split(" ")[0]), rid)][(lab, wz, lwz)] += 1
+            "WHERE w.root_id IS NOT NULL"):
+        k = (light_key(text.split(" ")[0]), rid)
+        if wz is not None:
+            qidx[k][(lab, wz, lwz)] += 1
+        if lem:
+            qlem_idx[k][lem] += 1
+            qlem_by_key.setdefault((lemma_key(lem), rid), lem)
     qbest = {k: c.most_common(1)[0][0] for k, c in qidx.items()}
+    qlem = {k: c.most_common(1)[0][0] for k, c in qlem_idx.items()}
 
     camel = json.loads(CACHE.read_text(encoding="utf-8")) if CACHE.exists() else {}
     labels = dict(cur.execute("SELECT text, id FROM morph_label"))
@@ -345,9 +427,11 @@ def build_hadith_morph(cur) -> Counter:
     letters = dict(cur.execute("SELECT root_id, letters FROM roots"))
     toks = {hid: t.split(" ") for hid, t in cur.execute("SELECT hid, tokens FROM hadith")}
     rows, stats, memo = [], Counter(), {}
+    lemma_of: dict = {}                          # (root, hid, word_no) → lemma text
     for rid, hid, wn in cur.execute("SELECT root_id, hid, word_no FROM hadith_root_words").fetchall():
         w = toks[hid][wn - 1]
         key = (light_key(w), rid)
+        lemma_of[(rid, hid, wn)] = hadith_lemma(w, rid, key, qlem, qlem_by_key, camel)
         if key in qbest:
             lab, wz, lwz = qbest[key]
             rows.append((hid, wn, lab, wz, lwz, 1))
@@ -371,6 +455,8 @@ def build_hadith_morph(cur) -> Counter:
         stats["camel"] += 1
     cur.executemany("INSERT INTO morph_label (id, text) VALUES (?,?)", new_labels)
     cur.executemany("INSERT INTO wazn (id, text, plain, is_lemma) VALUES (?,?,?,?)", new_wazns)
+
+    build_hadith_lemmas(cur, lemma_of, rows)
 
     # The app needs, per ميزان, which roots and word forms occur in the hadith —
     # not every word (that would add ~5 MB). Ship the aggregate only.
